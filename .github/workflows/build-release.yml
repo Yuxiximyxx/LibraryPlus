@@ -1,0 +1,85 @@
+name: Build & Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          echo "sdkmanager=$SDKMANAGER ANDROID_HOME=$ANDROID_HOME"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          yes | "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" 2>&1 | tail -3
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+
+      - name: Prepare keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LIBRARYPLUS_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "LIBRARYPLUS_KEYSTORE_BASE64 not set"; exit 1; fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/libraryplus.jks"
+          ls -lh "$RUNNER_TEMP/libraryplus.jks"
+
+      - name: Build release
+        env:
+          LP_STORE_FILE: ${{ runner.temp }}/libraryplus.jks
+          LP_STORE_PASSWORD: ${{ secrets.LIBRARYPLUS_STORE_PASSWORD }}
+          LP_KEY_ALIAS: ${{ secrets.LIBRARYPLUS_KEY_ALIAS }}
+          LP_KEY_PASSWORD: ${{ secrets.LIBRARYPLUS_KEY_PASSWORD }}
+        run: bash ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "release apk: $SRC"
+          cp "$SRC" dist/LibraryPlus-0.2.0-release.apk
+          ls -lh dist
+
+      - name: Verify signature
+        run: |
+          SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$SDK/apksigner" verify --print-certs dist/LibraryPlus-0.2.0-release.apk
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libraryplus-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.2.0
+          name: LibraryPlus 0.2.0 — 资源库顶部下滑打开面板
+          body: |
+            ## LibraryPlus 0.2.0
+            
+            新功能：资源库顶部下滑打开面板（第 1 次迭代）。
+            
+            - 资源库内容在最上面时下滑：左半屏打开通知中心、右半屏打开控制中心，替代原来的下滑回桌面；和桌面手势一致。
+            - 设置页「资源库手势」分组有总开关「顶部下滑打开面板」，默认开。
+            - 判定只在原生下拉关闭手势已接管、下滑过阈值且纵向占优时触发；展开失败自动放行原行为。
+            
+            注意：本版起改用新签名密钥（旧密钥文件已遗失）。如果装过旧版独立版 LibraryPlus，需要先卸载旧版再装本版；一直在用魔方（MagicCube）内置资源库增强的不受影响。
+            
+            验法：LSPosed 作用域确认含资源库（com.hihonor.hiboard），强停资源库后进入，内容在最上方时从左半、右半各下滑一次，应分别打开通知中心 / 控制中心且不回桌面。
+          files: dist/*.apk
